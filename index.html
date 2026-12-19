@@ -31,11 +31,25 @@
         </div>
       </div>
       <div class="field-row">
+        <span class="lbl">Side</span>
+        <div class="sides" role="group" aria-label="Column side">
+          <button type="button" class="side" data-col-side="high" title="− and + change the last column (top-right edge)">Top-right</button>
+          <button type="button" class="side" data-col-side="low" title="− and + change column 0 (bottom-left edge)">Bottom-left</button>
+        </div>
+      </div>
+      <div class="field-row">
         <span class="lbl">Rows</span>
         <div class="stepper">
           <button id="rows-minus" type="button" title="Remove a row">−</button>
           <output id="rows-val">25</output>
           <button id="rows-plus" type="button" title="Add a row">+</button>
+        </div>
+      </div>
+      <div class="field-row">
+        <span class="lbl">Side</span>
+        <div class="sides" role="group" aria-label="Row side">
+          <button type="button" class="side" data-row-side="high" title="− and + change the last row (bottom-right edge)">Bottom-right</button>
+          <button type="button" class="side" data-row-side="low" title="− and + change row 0 (top-left edge)">Top-left</button>
         </div>
       </div>
 

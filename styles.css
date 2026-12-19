@@ -164,6 +164,34 @@ input[type="number"]:focus, input[type="text"]:focus, select:focus {
   font-variant-numeric: tabular-nums;
 }
 
+.sides {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  background: #0d1720;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px;
+}
+.side {
+  flex: 1;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.side:hover { color: var(--text); }
+.side.active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(53, 227, 244, 0.35);
+}
+
 .tools {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -58,6 +58,8 @@ body { display:flex; flex-direction:column; height:100vh; }
 .vstatus { position:absolute; left:12px; bottom:12px; max-width:calc(100% - 24px); padding:7px 12px; background:rgba(13,20,27,.9); border:1px solid var(--line); border-radius:8px; color:var(--muted); font-size:12.5px; font-variant-numeric:tabular-nums; pointer-events:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .vpin { position:absolute; top:12px; left:50%; transform:translateX(-50%); min-width:200px; max-width:min(92vw, 440px); padding:9px 18px 11px; text-align:center; background:rgba(13,20,27,.96); border:1px solid var(--accent); border-radius:12px; box-shadow:0 8px 24px rgba(0,0,0,.5); pointer-events:none; }
 .vpin[hidden] { display:none; }
+.vpin.outside { border-color:#ff5d55; }
+.vpin.outside .vpin-kind { color:#ff5d55; }
 .vpin-kind { font-size:11.5px; color:var(--accent); font-weight:700; text-transform:uppercase; letter-spacing:.5px; }
 .vpin-name { font-size:17px; font-weight:700; margin-top:2px; overflow-wrap:anywhere; }
 .vpin-name:empty { display:none; }

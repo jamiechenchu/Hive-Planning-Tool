@@ -11,6 +11,8 @@ const vHover = { tile: null, objId: null };
 let vPinId = null; // object to highlight (from a click or the search box)
 let vPinTile = null; // tile to highlight when the card shows a tile with no object
 let vDrag = null;
+const vPointers = new Map(); // fingers and mouse buttons that are down: id -> {x, y}
+let vPinch = null; // two-finger zoom: start distance, start zoom, world point under the fingers
 let vFitted = false;
 const V_ZMIN = 0.25;
 const V_ZMAX = 4;
@@ -92,9 +94,7 @@ function vHoverStatus(t) {
     let s = `${o.name || label} · ${label} · X: ${xy.x} Y: ${xy.y}`;
     if (o.kind === 'hq') {
       const h = hiveStatus(vState, o);
-      if (h.count === 0) s += ' · Outside the hive';
-      else if (h.count === h.total) s += ' · Inside the hive';
-      else s += ` · On top of territory (${h.count} of 4 tiles)`;
+      s += h.count === 0 ? ' · Outside hive' : ' · Inside hive';
     }
     return s;
   }
@@ -107,10 +107,12 @@ function vHoverStatus(t) {
   return `X: ${xy.x} Y: ${xy.y} · row ${t.r + 1} col ${t.c + 1}${tags.length ? ' · ' + tags.join(' · ') : ''}`;
 }
 
-function vShowCard(kind, name, xy) {
+function vShowCard(kind, name, xy, outside = false) {
   vCardKind.textContent = kind;
   vCardName.textContent = name;
   vCardCoord.textContent = `X: ${xy.x}  Y: ${xy.y}`;
+  // An HQ outside the hive shows its top line and the card outline in red.
+  vCard.classList.toggle('outside', outside);
   vCard.hidden = false;
 }
 
@@ -125,14 +127,14 @@ function vPinObject(o, zoomIn) {
   const xy = cellXY(vState, o.r, o.c);
   const label = KIND_INFO[o.kind].label;
   let kind = label;
+  let outside = false;
   if (o.kind === 'hq') {
-    const h = hiveStatus(vState, o);
-    const where = h.count === 0 ? 'Outside the hive' : h.count === h.total ? 'Inside the hive' : 'On top of territory';
-    kind = `HQ · ${where}`;
+    outside = hiveStatus(vState, o).count === 0;
+    kind = outside ? 'HQ · Outside hive' : 'HQ · Inside hive';
   }
   vPinId = o.id;
   vPinTile = null;
-  vShowCard(kind, o.name || label, xy);
+  vShowCard(kind, o.name || label, xy, outside);
   if (zoomIn) {
     if (vView.zoom < 1.05) vView.zoom = 1.05;
     const d = objectDiamond(o);
@@ -191,20 +193,74 @@ function vUpdateHover(e) {
   if (after !== before) vDraw();
 }
 
+// Two fingers on the map: return the first two pointer positions.
+function vTwoPointers() {
+  const pts = [...vPointers.values()];
+  return pts.length >= 2 ? [pts[0], pts[1]] : null;
+}
+
+function vPinchStart() {
+  const pair = vTwoPointers();
+  if (!pair) return;
+  const [a, b] = pair;
+  const rect = vCanvas.getBoundingClientRect();
+  const mx = (a.x + b.x) / 2 - rect.left;
+  const my = (a.y + b.y) / 2 - rect.top;
+  vPinch = {
+    d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    z0: vView.zoom,
+    wx: (mx - vView.x) / vView.zoom,
+    wy: (my - vView.y) / vView.zoom,
+  };
+  // A pinch is not a tap: do not pin a tile when the fingers lift.
+  if (vDrag) vDrag.moved = true;
+}
+
+// One finger stays after a pinch: it becomes the pan drag again.
+function vDragFromRemaining() {
+  if (vPointers.size !== 1) return;
+  const [id, p] = [...vPointers.entries()][0];
+  vDrag = { id, sx: p.x, sy: p.y, vx: vView.x, vy: vView.y, moved: true };
+}
+
 vCanvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
-  vDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: vView.x, vy: vView.y, moved: false };
+  vPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try {
     vCanvas.setPointerCapture(e.pointerId);
   } catch {
     // Capture is optional.
   }
   vCanvas.classList.add('drag');
+  if (vPointers.size === 1) {
+    vDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: vView.x, vy: vView.y, moved: false };
+    vPinch = null;
+  } else if (vPointers.size === 2) {
+    vPinchStart();
+  }
 });
 
 vCanvas.addEventListener('pointermove', (e) => {
-  if (vDrag) {
+  if (vPointers.has(e.pointerId)) vPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (vPinch) {
+    const pair = vTwoPointers();
+    if (!pair) return;
+    const [a, b] = pair;
+    const rect = vCanvas.getBoundingClientRect();
+    const mx = (a.x + b.x) / 2 - rect.left;
+    const my = (a.y + b.y) / 2 - rect.top;
+    const z = Math.min(V_ZMAX, Math.max(V_ZMIN, vPinch.z0 * (Math.hypot(a.x - b.x, a.y - b.y) / vPinch.d0)));
+    // Keep the world point that was under the fingers in the middle of the fingers.
+    vView.zoom = z;
+    vView.x = mx - vPinch.wx * z;
+    vView.y = my - vPinch.wy * z;
+    vDraw();
+    return;
+  }
+
+  if (vDrag && e.pointerId === vDrag.id) {
     if (!vDrag.moved && Math.hypot(e.clientX - vDrag.sx, e.clientY - vDrag.sy) > 5) vDrag.moved = true;
     if (vDrag.moved) {
       vView.x = vDrag.vx + (e.clientX - vDrag.sx);
@@ -213,30 +269,44 @@ vCanvas.addEventListener('pointermove', (e) => {
     }
     return;
   }
+
+  if (vPointers.size) return;
   vUpdateHover(e);
 });
 
 function vEndDrag(e) {
-  if (!vDrag) return;
-  const d = vDrag;
-  vDrag = null;
+  if (!vPointers.has(e.pointerId)) return;
+  vPointers.delete(e.pointerId);
   try {
     if (vCanvas.hasPointerCapture(e.pointerId)) vCanvas.releasePointerCapture(e.pointerId);
   } catch {
     // Capture is optional.
   }
+
+  if (vPinch) {
+    // A finger lifted after a pinch. The other finger continues as a pan.
+    vPinch = null;
+    vDrag = null;
+    vDragFromRemaining();
+    if (!vPointers.size) vCanvas.classList.remove('drag');
+    return;
+  }
+
+  const d = vDrag;
+  vDrag = null;
   vCanvas.classList.remove('drag');
   // A short press pins the tile. A drag only moves the map.
-  if (!d.moved) {
+  if (d && !d.moved && e.type === 'pointerup') {
     const t = vTileFromEvent(e);
     if (inGrid(vState, t.r, t.c)) vPinTileAt(t);
   }
+  vDragFromRemaining();
 }
 
 vCanvas.addEventListener('pointerup', vEndDrag);
 vCanvas.addEventListener('pointercancel', vEndDrag);
 vCanvas.addEventListener('pointerleave', () => {
-  if (vDrag) return;
+  if (vDrag || vPinch || vPointers.size) return;
   vHover.tile = null;
   vHover.objId = null;
   vStatusEl.textContent = V_HOVER_TIP;

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hive Seating Planner</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <header class="brand">
+      <h1>Hive Seating Planner</h1>
+      <p class="sub">Alliance map, territory and HQ seating</p>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button id="tab-domain" class="tab" role="tab">1 · Domain setup</button>
+      <button id="tab-plan" class="tab" role="tab">2 · Plan hive</button>
+    </div>
+
+    <section id="panel-domain" class="panel">
+      <h2>Map size</h2>
+      <div class="field-row">
+        <span class="lbl">Columns</span>
+        <div class="stepper">
+          <button id="cols-minus" type="button" title="Remove a column">−</button>
+          <output id="cols-val">33</output>
+          <button id="cols-plus" type="button" title="Add a column">+</button>
+        </div>
+      </div>
+      <div class="field-row">
+        <span class="lbl">Rows</span>
+        <div class="stepper">
+          <button id="rows-minus" type="button" title="Remove a row">−</button>
+          <output id="rows-val">25</output>
+          <button id="rows-plus" type="button" title="Add a row">+</button>
+        </div>
+      </div>
+
+      <h2>Top tile coordinate</h2>
+      <div class="field-row">
+        <label class="lbl" for="ox">X</label>
+        <input id="ox" type="number" step="1" inputmode="numeric">
+        <label class="lbl lbl-gap" for="oy">Y</label>
+        <input id="oy" type="number" step="1" inputmode="numeric">
+      </div>
+
+      <h2>Paint the domain</h2>
+      <div class="tools" id="domain-tools">
+        <button type="button" class="tool" data-domain-tool="territory"><span class="sw sw-territory"></span>Territory</button>
+        <button type="button" class="tool" data-domain-tool="mountain"><span class="sw sw-mountain"></span>Mountain</button>
+        <button type="button" class="tool" data-domain-tool="mud"><span class="sw sw-mud"></span>Mud</button>
+        <button type="button" class="tool" data-domain-tool="erase"><span class="sw sw-erase"></span>Erase</button>
+      </div>
+      <p class="tip">Click or drag on tiles to paint. Territory can cross mountains. Territory cannot be on mud.</p>
+      <p class="tip">To fill an area: paint a closed ring of territory around it. Then press <b>Fill in?</b> on the map.</p>
+    </section>
+
+    <section id="panel-plan" class="panel hidden">
+      <h2>Tools</h2>
+      <div class="tools" id="plan-tools">
+        <button type="button" class="tool" data-plan-tool="select"><span class="sw sw-select"></span>Select / Move</button>
+        <button type="button" class="tool" data-plan-tool="hq"><span class="sw sw-hq"></span>Place HQ · 2×2</button>
+        <button type="button" class="tool" data-plan-tool="building"><span class="sw sw-building"></span>Place building · 2×2</button>
+        <button type="button" class="tool" data-plan-tool="outpost"><span class="sw sw-outpost"></span>Place out post · 1×1</button>
+      </div>
+      <p class="tip" id="plan-tip"></p>
+    </section>
+
+    <section id="panel-selected" class="panel hidden">
+      <h2>Selected</h2>
+      <div class="field-row">
+        <label class="lbl" for="sel-name">Name</label>
+        <input id="sel-name" type="text" maxlength="60" autocomplete="off" spellcheck="false">
+        <select id="sel-building" class="hidden" aria-label="Building name"></select>
+      </div>
+      <div class="meta">
+        <span id="sel-kind"></span>
+        <span id="sel-coord"></span>
+      </div>
+      <div id="sel-status" class="chip"></div>
+      <button id="sel-delete" type="button" class="danger">Delete</button>
+    </section>
+
+    <section class="panel">
+      <h2>Seating</h2>
+      <p id="hq-counts" class="counts"></p>
+      <ul id="obj-list" class="obj-list"></ul>
+    </section>
+
+    <section class="panel files">
+      <button id="btn-publish" type="button" class="publish">Publish for players</button>
+      <div class="btn-grid">
+        <button id="btn-png" type="button">Export PNG</button>
+        <button id="btn-json" type="button">Save file</button>
+        <button id="btn-import" type="button">Open file</button>
+        <button id="btn-reset" type="button">Reset to default</button>
+      </div>
+      <p class="tip">Publish for players makes one file, <b>hive-plan.html</b>. Send it to your players. They open it in a browser. They see a tile's coordinate on hover, and they type their name to find their HQ.</p>
+      <p class="tip">Your own work is saved in this browser only. To share it with another planner, press Save file and send the .json file. They press Open file to open it.</p>
+      <input id="file-input" type="file" accept="application/json,.json" hidden>
+    </section>
+  </aside>
+
+  <main id="stage">
+    <canvas id="map"></canvas>
+    <button id="fill-btn" class="fillbtn" type="button" hidden>Fill in?</button>
+    <div class="zoombar">
+      <button id="zoom-out" type="button" title="Zoom out">−</button>
+      <button id="zoom-in" type="button" title="Zoom in">+</button>
+      <button id="zoom-fit" type="button" title="Fit the whole map">Fit</button>
+    </div>
+    <div id="status" class="status">Move the pointer over a tile to see its coordinate. Hold Space and drag to move the map. Scroll to zoom.</div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </main>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

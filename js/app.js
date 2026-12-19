@@ -1,0 +1,868 @@
+import * as M from './model.js';
+import { drawMap, worldBBox } from './render.js';
+import * as P from './publish.js';
+
+const $ = (sel) => document.querySelector(sel);
+
+const canvas = $('#map');
+const ctx = canvas.getContext('2d');
+
+const el = {
+  tabDomain: $('#tab-domain'),
+  tabPlan: $('#tab-plan'),
+  panelDomain: $('#panel-domain'),
+  panelPlan: $('#panel-plan'),
+  panelSel: $('#panel-selected'),
+  colsVal: $('#cols-val'),
+  rowsVal: $('#rows-val'),
+  ox: $('#ox'),
+  oy: $('#oy'),
+  planTip: $('#plan-tip'),
+  selName: $('#sel-name'),
+  selBuilding: $('#sel-building'),
+  selKind: $('#sel-kind'),
+  selCoord: $('#sel-coord'),
+  selStatus: $('#sel-status'),
+  selDelete: $('#sel-delete'),
+  counts: $('#hq-counts'),
+  list: $('#obj-list'),
+  status: $('#status'),
+  toast: $('#toast'),
+  fillBtn: $('#fill-btn'),
+  fileInput: $('#file-input'),
+  colsMinus: $('#cols-minus'),
+  colsPlus: $('#cols-plus'),
+  rowsMinus: $('#rows-minus'),
+  rowsPlus: $('#rows-plus'),
+  btnPublish: $('#btn-publish'),
+  btnPng: $('#btn-png'),
+  btnJson: $('#btn-json'),
+  btnImport: $('#btn-import'),
+  btnReset: $('#btn-reset'),
+  zoomIn: $('#zoom-in'),
+  zoomOut: $('#zoom-out'),
+  zoomFit: $('#zoom-fit'),
+};
+
+const PLAN_TIPS = {
+  select: 'Click an HQ or building to select it. Drag it to move it. Press Delete to remove it.',
+  hq: 'Click the bottom cell for a new 2×2 HQ. That cell holds the coordinate. Type the name, then press Enter.',
+  building: 'Click the bottom cell for a new 2×2 building. That cell holds the coordinate. Pick the name, then press Enter.',
+  outpost: 'Click a tile to place a new 1×1 out post.',
+};
+
+const ZMIN = 0.25;
+const ZMAX = 3.5;
+
+let state = M.loadState();
+let mode = 'domain';
+let domainTool = 'territory';
+let planTool = 'select';
+let selectedId = null;
+// Id of the object that the text name box shows. The box follows the selected object.
+let nameFieldId = null;
+let view = { zoom: 1, x: 0, y: 0 };
+let viewReady = false;
+let hover = { tile: null, objId: null };
+let drag = null;
+let spaceDown = false;
+let toastTimer = 0;
+
+// ---------- Drawing ----------
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  const pw = Math.max(1, Math.round(cw * dpr));
+  const ph = Math.max(1, Math.round(ch * dpr));
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0d141b';
+  ctx.fillRect(0, 0, pw, ph);
+  ctx.setTransform(dpr * view.zoom, 0, 0, dpr * view.zoom, dpr * view.x, dpr * view.y);
+
+  let ghost = null;
+  if (mode === 'plan' && planTool !== 'select' && hover.tile) {
+    const obj = { kind: planTool, name: '', r: hover.tile.r, c: hover.tile.c };
+    ghost = { obj, valid: M.canPlace(state, obj).ok };
+  }
+
+  drawMap(ctx, state, {
+    selectedId: mode === 'plan' ? selectedId : null,
+    hoverTile: hover.tile,
+    hoverObjId: mode === 'plan' ? hover.objId : null,
+    ghost,
+  });
+}
+
+function fitView() {
+  const cw = canvas.clientWidth;
+  const ch = canvas.clientHeight;
+  if (!cw || !ch) return;
+  const b = worldBBox(state);
+  const pad = 30;
+  const z = Math.min((cw - 2 * pad) / (b.maxX - b.minX), (ch - 2 * pad) / (b.maxY - b.minY));
+  view.zoom = Math.min(ZMAX, Math.max(ZMIN, z));
+  view.x = cw / 2 - ((b.minX + b.maxX) / 2) * view.zoom;
+  view.y = ch / 2 - ((b.minY + b.maxY) / 2) * view.zoom;
+  viewReady = true;
+  draw();
+}
+
+function centerOn(r, c) {
+  const p = M.tileCenter(r, c);
+  view.x = canvas.clientWidth / 2 - p.x * view.zoom;
+  view.y = canvas.clientHeight / 2 - p.y * view.zoom;
+  draw();
+}
+
+function zoomAt(mx, my, z) {
+  z = Math.min(ZMAX, Math.max(ZMIN, z));
+  view.x = mx - (mx - view.x) * (z / view.zoom);
+  view.y = my - (my - view.y) * (z / view.zoom);
+  view.zoom = z;
+  draw();
+}
+
+// ---------- Pointer helpers ----------
+
+function toWorld(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left - view.x) / view.zoom,
+    y: (e.clientY - rect.top - view.y) / view.zoom,
+  };
+}
+
+function tileFromEvent(e) {
+  const w = toWorld(e);
+  return M.tileAtWorld(w.x, w.y);
+}
+
+function inside(t) {
+  return !!t && M.inGrid(state, t.r, t.c);
+}
+
+function capture(e) {
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    // Capture is optional.
+  }
+}
+
+// ---------- UI state ----------
+
+function toast(msg) {
+  el.toast.textContent = msg;
+  el.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2800);
+}
+
+function setCursor() {
+  const picking = mode === 'plan' && planTool === 'select';
+  canvas.classList.toggle('pan', spaceDown);
+  canvas.classList.toggle('pick', picking && !spaceDown && hover.objId == null);
+  canvas.classList.toggle('move', picking && !spaceDown && hover.objId != null);
+  canvas.classList.toggle('moving', !!(drag && drag.type === 'move'));
+  canvas.classList.toggle('panning', !!(drag && drag.type === 'pan'));
+}
+
+function setMode(m) {
+  if (mode === m) return;
+  mode = m;
+  selectedId = null;
+  hover.objId = null;
+  refreshUI();
+  draw();
+}
+
+function selectedObject() {
+  return selectedId ? state.objects.find((o) => o.id === selectedId) : null;
+}
+
+function select(id) {
+  if (selectedId === id) return;
+  selectedId = id;
+  refreshSelected();
+  refreshList();
+  setCursor();
+  draw();
+}
+
+function updateStatus() {
+  if (mode === 'plan' && hover.objId != null) {
+    const o = state.objects.find((it) => it.id === hover.objId);
+    if (o) {
+      const xy = M.cellXY(state, o.r, o.c);
+      let s = `${o.name || M.KIND_INFO[o.kind].label} · ${M.KIND_INFO[o.kind].label} · X: ${xy.x} Y: ${xy.y}`;
+      if (o.kind === 'hq') {
+        const h = M.hiveStatus(state, o);
+        if (h.count === 0) s += ' · Outside the hive';
+        else if (h.count === h.total) s += ' · Inside the hive';
+        else s += ` · On top of territory (${h.count} of 4 tiles) · In the hive`;
+      }
+      el.status.textContent = s;
+      return;
+    }
+  }
+  if (hover.tile) {
+    const { r, c } = hover.tile;
+    const xy = M.cellXY(state, r, c);
+    const k = M.tileKey(r, c);
+    const tags = [];
+    if (state.territory.has(k)) tags.push('Territory');
+    if (state.mountain.has(k)) tags.push('Mountain');
+    if (state.mud.has(k)) tags.push('Mud');
+    el.status.textContent = `X: ${xy.x} Y: ${xy.y} · row ${r + 1} col ${c + 1}${tags.length ? ' · ' + tags.join(' · ') : ''}`;
+    return;
+  }
+  el.status.textContent = 'Move the pointer over a tile to see its coordinate. Hold Space and drag to move the map. Scroll to zoom.';
+}
+
+function refreshSelected() {
+  const o = selectedObject();
+  el.panelSel.classList.toggle('hidden', !o || mode !== 'plan');
+  if (!o) {
+    nameFieldId = null;
+    return;
+  }
+  el.selKind.textContent = M.KIND_INFO[o.kind].label;
+  const xy = M.cellXY(state, o.r, o.c);
+  el.selCoord.textContent = `X: ${xy.x} · Y: ${xy.y}`;
+
+  // Buildings pick a name from the list. HQs and out posts use free text.
+  const isBuilding = o.kind === 'building';
+  el.selName.classList.toggle('hidden', isBuilding);
+  el.selBuilding.classList.toggle('hidden', !isBuilding);
+  if (isBuilding) {
+    const list = M.BUILDING_NAMES;
+    const names = list.includes(o.name) ? list : [...list, o.name];
+    el.selBuilding.textContent = '';
+    for (const n of names) el.selBuilding.add(new Option(n, n));
+    el.selBuilding.value = o.name;
+    nameFieldId = null;
+  } else {
+    // Show the name of the selected object, also when the box still has the old name.
+    if (nameFieldId !== o.id) el.selName.value = o.name;
+    nameFieldId = o.id;
+  }
+
+  el.selStatus.className = 'chip';
+  el.selStatus.textContent = '';
+  if (o.kind === 'hq') {
+    const h = M.hiveStatus(state, o);
+    if (h.count === 0) {
+      el.selStatus.textContent = 'Outside the hive — warning only';
+      el.selStatus.classList.add('warn');
+    } else if (h.count === h.total) {
+      el.selStatus.textContent = 'Inside the hive';
+      el.selStatus.classList.add('ok');
+    } else {
+      el.selStatus.textContent = `On top of territory — ${h.count} of 4 tiles inside. Counts as in the hive.`;
+      el.selStatus.classList.add('ok');
+    }
+  }
+}
+
+function refreshList() {
+  let hqCount = 0;
+  let outside = 0;
+  el.list.textContent = '';
+  for (const o of state.objects) {
+    const isOut = M.isHqOutside(state, o);
+    if (o.kind === 'hq') {
+      hqCount++;
+      if (isOut) outside++;
+    }
+    const xy = M.cellXY(state, o.r, o.c);
+    const li = document.createElement('li');
+    li.className = 'obj' + (o.id === selectedId && mode === 'plan' ? ' sel' : '') + (isOut ? ' warn' : '');
+    li.title = `${M.KIND_INFO[o.kind].label} · X: ${xy.x} Y: ${xy.y}`;
+
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + o.kind;
+    const nm = document.createElement('span');
+    nm.className = 'nm';
+    nm.textContent = o.name || '(no name)';
+    const co = document.createElement('span');
+    co.className = 'co';
+    co.textContent = `X:${xy.x} Y:${xy.y}`;
+    li.append(dot, nm, co);
+
+    if (isOut) {
+      const flag = document.createElement('span');
+      flag.className = 'flag';
+      flag.textContent = '!';
+      flag.title = 'Outside the hive';
+      li.append(flag);
+    }
+    li.addEventListener('click', () => {
+      if (mode !== 'plan') setMode('plan');
+      select(o.id);
+      centerOn(o.r, o.c);
+    });
+    el.list.append(li);
+  }
+  el.counts.textContent =
+    hqCount === 0 ? 'No HQs yet. Use "Place HQ" in step 2.' : `HQs: ${hqCount} · Outside the hive: ${outside}`;
+}
+
+function refreshUI() {
+  el.tabDomain.classList.toggle('active', mode === 'domain');
+  el.tabPlan.classList.toggle('active', mode === 'plan');
+  el.panelDomain.classList.toggle('hidden', mode !== 'domain');
+  el.panelPlan.classList.toggle('hidden', mode !== 'plan');
+
+  document.querySelectorAll('[data-domain-tool]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.domainTool === domainTool);
+  });
+  document.querySelectorAll('[data-plan-tool]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.planTool === planTool);
+  });
+
+  el.colsVal.textContent = String(state.cols);
+  el.rowsVal.textContent = String(state.rows);
+  if (document.activeElement !== el.ox) el.ox.value = String(state.topX);
+  if (document.activeElement !== el.oy) el.oy.value = String(state.topY);
+
+  el.planTip.textContent = PLAN_TIPS[planTool];
+  refreshSelected();
+  refreshList();
+  setCursor();
+  updateStatus();
+
+  // "Fill in?" shows when territory tiles surround at least one tile.
+  const enclosed = mode === 'domain' ? M.enclosedTiles(state) : [];
+  el.fillBtn.hidden = enclosed.length === 0;
+  if (enclosed.length) {
+    el.fillBtn.title = `Fill ${enclosed.length} enclosed tile${enclosed.length === 1 ? '' : 's'} with territory`;
+  }
+}
+
+// ---------- Domain editing ----------
+
+function applyBrush(r, c, brush) {
+  const k = M.tileKey(r, c);
+  if (brush === 'territory') {
+    if (state.mud.has(k) || state.territory.has(k)) return false;
+    state.territory.add(k);
+    return true;
+  }
+  if (brush === 'erase') {
+    const a = state.territory.delete(k);
+    const b = state.mountain.delete(k);
+    const c2 = state.mud.delete(k);
+    return a || b || c2;
+  }
+  // Mountain and mud cannot go under an object.
+  if (M.objectAtTile(state, r, c)) return false;
+  if (brush === 'mountain') {
+    if (state.mountain.has(k) && !state.mud.has(k)) return false;
+    state.mountain.add(k);
+    state.mud.delete(k);
+    return true;
+  }
+  if (brush === 'mud') {
+    if (state.mud.has(k)) return false;
+    state.mud.add(k);
+    state.mountain.delete(k);
+    state.territory.delete(k);
+    return true;
+  }
+  return false;
+}
+
+function paintLine(a, b, brush) {
+  const steps = Math.max(Math.abs(b.r - a.r), Math.abs(b.c - a.c), 1);
+  let changed = false;
+  for (let i = 1; i <= steps; i++) {
+    const r = Math.round(a.r + ((b.r - a.r) * i) / steps);
+    const c = Math.round(a.c + ((b.c - a.c) * i) / steps);
+    if (M.inGrid(state, r, c) && applyBrush(r, c, brush)) changed = true;
+  }
+  return changed;
+}
+
+// Fill every tile that is fully enclosed by territory tiles.
+function fillEnclosed() {
+  const keys = M.enclosedTiles(state);
+  if (!keys.length) return;
+  for (const k of keys) state.territory.add(k);
+  M.saveLocal(state);
+  refreshUI();
+  draw();
+  toast(`Territory filled: ${keys.length} new tiles.`);
+}
+
+function resizeDomain(dc, dr) {
+  const cols = state.cols + dc;
+  const rows = state.rows + dr;
+  if (cols < 2 || cols > 80 || rows < 2 || rows > 80) {
+    toast('The map can have 2 to 80 columns and 2 to 80 rows.');
+    return;
+  }
+  state.cols = cols;
+  state.rows = rows;
+  // Keep the coordinates of the existing tiles when columns are added or removed.
+  state.topX += dc;
+  state.topY -= dc;
+
+  for (const set of [state.territory, state.mountain, state.mud]) {
+    for (const k of [...set]) {
+      const { r, c } = M.parseKey(k);
+      if (!M.inGrid(state, r, c)) set.delete(k);
+    }
+  }
+  let removed = 0;
+  state.objects = state.objects.filter((o) => {
+    const ok = M.objectTiles(o).every((t) => M.inGrid(state, t.r, t.c));
+    if (!ok) removed++;
+    return ok;
+  });
+  if (selectedId && !state.objects.some((o) => o.id === selectedId)) selectedId = null;
+
+  M.saveLocal(state);
+  fitView();
+  refreshUI();
+  if (removed) {
+    toast(`${removed} object${removed === 1 ? '' : 's'} outside the new map ${removed === 1 ? 'was' : 'were'} removed.`);
+  }
+}
+
+function applyOrigin() {
+  const toInt = (v) => (String(v).trim() === '' ? null : Math.round(Number(v)));
+  const x = toInt(el.ox.value);
+  const y = toInt(el.oy.value);
+  if (Number.isFinite(x)) state.topX = x;
+  if (Number.isFinite(y)) state.topY = y;
+  el.ox.value = String(state.topX);
+  el.oy.value = String(state.topY);
+  M.saveLocal(state);
+  refreshUI();
+  draw();
+}
+
+// ---------- Plan editing ----------
+
+function nextOutpostName() {
+  let max = 0;
+  for (const o of state.objects) {
+    if (o.kind !== 'outpost') continue;
+    const m = /(\d+)\s*$/.exec(o.name);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `Out post ${max + 1}`;
+}
+
+// First building name that no other building uses yet.
+function nextBuildingName() {
+  const used = new Set(state.objects.filter((o) => o.kind === 'building').map((o) => o.name));
+  return M.BUILDING_NAMES.find((n) => !used.has(n)) || M.BUILDING_NAMES[0];
+}
+
+function placeAt(t) {
+  const kind = planTool;
+  const name = kind === 'hq' ? 'New HQ' : kind === 'building' ? nextBuildingName() : nextOutpostName();
+  const obj = { kind, name, r: t.r, c: t.c };
+  const res = M.canPlace(state, obj);
+  if (!res.ok) {
+    toast(res.reason);
+    return;
+  }
+  obj.id = M.makeId(state);
+  state.objects.push(obj);
+  selectedId = obj.id;
+  hover.objId = obj.id;
+  M.saveLocal(state);
+  refreshUI();
+  draw();
+  if (kind === 'building') {
+    el.selBuilding.focus({ preventScroll: true });
+  } else {
+    el.selName.focus({ preventScroll: true });
+    el.selName.select();
+  }
+}
+
+function deleteSelected() {
+  if (!selectedId) return;
+  state.objects = state.objects.filter((o) => o.id !== selectedId);
+  selectedId = null;
+  hover.objId = null;
+  M.saveLocal(state);
+  refreshUI();
+  draw();
+}
+
+// ---------- Files ----------
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportPNG() {
+  const b = worldBBox(state);
+  const pad = 56;
+  const scale = 2;
+  const w = Math.ceil((b.maxX - b.minX + 2 * pad) * scale);
+  const h = Math.ceil((b.maxY - b.minY + 2 * pad) * scale);
+  const c2 = document.createElement('canvas');
+  c2.width = w;
+  c2.height = h;
+  const x2 = c2.getContext('2d');
+  x2.fillStyle = '#0d141b';
+  x2.fillRect(0, 0, w, h);
+  x2.setTransform(scale, 0, 0, scale, scale * (pad - b.minX), scale * (pad - b.minY));
+  drawMap(x2, state);
+  c2.toBlob((blob) => {
+    if (blob) downloadBlob(blob, 'hive-map.png');
+    else toast('Could not make the PNG file.');
+  }, 'image/png');
+}
+
+const MAP_FILE_NAME = 'hive-map.json';
+
+// Open the browser's save window so the user picks the folder and the name.
+// Browsers without this window (Firefox, Safari) download the file instead.
+async function saveMapFile() {
+  const text = JSON.stringify(M.toJSON(state), null, 2);
+  const blob = new Blob([text], { type: 'application/json' });
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({
+        id: 'hive-seating-map',
+        suggestedName: MAP_FILE_NAME,
+        types: [{ description: 'Map file (JSON)', accept: { 'application/json': ['.json'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+      toast('Map file saved.');
+      return;
+    } catch (err) {
+      // The user closed the window. Do nothing.
+      if (err && err.name === 'AbortError') return;
+      // Any other problem: use the download fallback below.
+    }
+  }
+  downloadBlob(blob, MAP_FILE_NAME);
+  toast('Map file downloaded. Look in your Downloads folder.');
+}
+
+function loadMapFile(file) {
+  file
+    .text()
+    .then((txt) => {
+      state = M.fromJSON(JSON.parse(txt));
+      selectedId = null;
+      hover.objId = null;
+      M.saveLocal(state);
+      fitView();
+      refreshUI();
+      toast('Map file loaded. Changes save in this browser.');
+    })
+    .catch(() => toast('This file is not a valid map file.'))
+    .finally(() => {
+      el.fileInput.value = '';
+    });
+}
+
+// ---------- Pointer input ----------
+
+function startPan(e) {
+  drag = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
+  capture(e);
+  setCursor();
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  // Do not let the browser move the keyboard focus away from the sidebar.
+  // After you place an HQ, the name box keeps the focus so you can type at once.
+  if (e.button === 0 || e.button === 1) e.preventDefault();
+  if (e.button === 1 || (e.button === 0 && spaceDown)) {
+    startPan(e);
+    return;
+  }
+  if (e.button !== 0) return;
+
+  const t = tileFromEvent(e);
+  const ok = inside(t);
+
+  if (mode === 'domain') {
+    if (!ok) {
+      startPan(e);
+      return;
+    }
+    drag = { type: 'paint', last: { r: t.r, c: t.c }, changed: applyBrush(t.r, t.c, domainTool) };
+    capture(e);
+    draw();
+    return;
+  }
+
+  if (planTool === 'select') {
+    const o = ok ? M.objectAtTile(state, t.r, t.c) : null;
+    if (o) {
+      select(o.id);
+      drag = { type: 'move', id: o.id, grab: { r: t.r, c: t.c }, start: { r: o.r, c: o.c }, moved: false };
+      capture(e);
+      setCursor();
+    } else if (selectedId) {
+      select(null);
+    }
+    return;
+  }
+
+  if (ok) placeAt(t);
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const t = tileFromEvent(e);
+  const ok = inside(t);
+  const before = `${hover.tile ? M.tileKey(hover.tile.r, hover.tile.c) : ''}|${hover.objId}`;
+
+  hover.tile = ok ? { r: t.r, c: t.c } : null;
+  hover.objId = ok && mode === 'plan' ? (M.objectAtTile(state, t.r, t.c)?.id ?? null) : null;
+
+  if (drag) {
+    if (drag.type === 'pan') {
+      view.x = drag.vx + (e.clientX - drag.sx);
+      view.y = drag.vy + (e.clientY - drag.sy);
+      draw();
+      return;
+    }
+    if (drag.type === 'paint') {
+      if (ok && (drag.last.r !== t.r || drag.last.c !== t.c)) {
+        drag.changed = paintLine(drag.last, t, domainTool) || drag.changed;
+        drag.last = { r: t.r, c: t.c };
+        draw();
+      }
+      return;
+    }
+    if (drag.type === 'move') {
+      const o = state.objects.find((it) => it.id === drag.id);
+      if (!o) return;
+      const tr = drag.start.r + (t.r - drag.grab.r);
+      const tc = drag.start.c + (t.c - drag.grab.c);
+      if (tr !== o.r || tc !== o.c) {
+        const cand = { ...o, r: tr, c: tc };
+        if (M.canPlace(state, cand, o.id).ok) {
+          o.r = tr;
+          o.c = tc;
+          drag.moved = true;
+          refreshSelected();
+          refreshList();
+          updateStatus();
+          draw();
+        }
+      }
+      return;
+    }
+  }
+
+  const after = `${hover.tile ? M.tileKey(hover.tile.r, hover.tile.c) : ''}|${hover.objId}`;
+  if (after !== before) {
+    setCursor();
+    updateStatus();
+    draw();
+  }
+});
+
+function endDrag(e) {
+  if (!drag) return;
+  const d = drag;
+  drag = null;
+  try {
+    if (e && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  } catch {
+    // Capture is optional.
+  }
+  if ((d.type === 'paint' && d.changed) || (d.type === 'move' && d.moved)) {
+    M.saveLocal(state);
+    refreshUI();
+  }
+  setCursor();
+  draw();
+}
+
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('pointerleave', () => {
+  if (drag) return;
+  hover.tile = null;
+  hover.objId = null;
+  updateStatus();
+  setCursor();
+  draw();
+});
+
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomAt(e.clientX - rect.left, e.clientY - rect.top, view.zoom * Math.exp(-e.deltaY * 0.0015));
+  },
+  { passive: false }
+);
+
+// ---------- Controls ----------
+
+el.tabDomain.addEventListener('click', () => setMode('domain'));
+el.tabPlan.addEventListener('click', () => setMode('plan'));
+
+document.querySelectorAll('[data-domain-tool]').forEach((b) => {
+  b.addEventListener('click', () => {
+    domainTool = b.dataset.domainTool;
+    refreshUI();
+    draw();
+  });
+});
+
+document.querySelectorAll('[data-plan-tool]').forEach((b) => {
+  b.addEventListener('click', () => {
+    planTool = b.dataset.planTool;
+    // When you start to place a new object, the old selection is no longer in use.
+    if (planTool !== 'select' && selectedId != null) selectedId = null;
+    refreshUI();
+    draw();
+  });
+});
+
+el.colsMinus.addEventListener('click', () => resizeDomain(-1, 0));
+el.colsPlus.addEventListener('click', () => resizeDomain(1, 0));
+el.rowsMinus.addEventListener('click', () => resizeDomain(0, -1));
+el.rowsPlus.addEventListener('click', () => resizeDomain(0, 1));
+el.ox.addEventListener('change', applyOrigin);
+el.oy.addEventListener('change', applyOrigin);
+
+el.selName.addEventListener('input', () => {
+  const o = selectedObject();
+  if (!o || nameFieldId !== o.id) return;
+  o.name = el.selName.value;
+  M.saveLocal(state);
+  refreshList();
+  draw();
+});
+function blurOnEnter(input) {
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      input.blur();
+    }
+  });
+}
+blurOnEnter(el.selName);
+blurOnEnter(el.selBuilding);
+
+el.selBuilding.addEventListener('change', () => {
+  const o = selectedObject();
+  if (!o || o.kind !== 'building') return;
+  o.name = el.selBuilding.value;
+  M.saveLocal(state);
+  refreshList();
+  draw();
+});
+
+el.selDelete.addEventListener('click', deleteSelected);
+el.fillBtn.addEventListener('click', fillEnclosed);
+
+el.zoomIn.addEventListener('click', () =>
+  zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, view.zoom * 1.25)
+);
+el.zoomOut.addEventListener('click', () =>
+  zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, view.zoom / 1.25)
+);
+el.zoomFit.addEventListener('click', fitView);
+
+el.btnPng.addEventListener('click', exportPNG);
+el.btnJson.addEventListener('click', saveMapFile);
+
+// The player file needs the drawing code and the viewer. Read them once.
+let playerSources = null;
+async function publishForPlayers() {
+  try {
+    if (!playerSources) playerSources = await P.loadPlayerSources();
+    const html = P.buildPlayerHTML(state, playerSources);
+    downloadBlob(new Blob([html], { type: 'text/html' }), 'hive-plan.html');
+    toast('Player file made: hive-plan.html. Send it to your players.');
+  } catch {
+    toast('Could not make the player file.');
+  }
+}
+el.btnPublish.addEventListener('click', publishForPlayers);
+el.btnImport.addEventListener('click', () => el.fileInput.click());
+el.fileInput.addEventListener('change', () => {
+  const file = el.fileInput.files && el.fileInput.files[0];
+  if (file) loadMapFile(file);
+});
+el.btnReset.addEventListener('click', () => {
+  if (!window.confirm('Reset the map to the default domain? This removes your changes.')) return;
+  state = M.defaultState();
+  selectedId = null;
+  hover.objId = null;
+  M.saveLocal(state);
+  fitView();
+  refreshUI();
+  toast('Map reset to the default domain.');
+});
+
+// ---------- Keyboard ----------
+
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement ? document.activeElement.tagName : '';
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA';
+  if (e.key === ' ' && !typing && !e.repeat) {
+    spaceDown = true;
+    e.preventDefault();
+    setCursor();
+    return;
+  }
+  if (typing) return;
+
+  if (e.key === 'Escape') {
+    if (mode === 'plan' && planTool !== 'select') {
+      planTool = 'select';
+      refreshUI();
+      draw();
+    } else if (selectedId) {
+      select(null);
+    }
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && mode === 'plan' && selectedId) {
+    e.preventDefault();
+    deleteSelected();
+  }
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key === ' ') {
+    spaceDown = false;
+    setCursor();
+  }
+});
+window.addEventListener('blur', () => {
+  spaceDown = false;
+  setCursor();
+});
+
+// ---------- Start ----------
+
+new ResizeObserver(() => {
+  if (!viewReady) fitView();
+  else draw();
+}).observe(canvas);
+
+refreshUI();
+fitView();

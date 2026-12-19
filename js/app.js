@@ -58,6 +58,9 @@ let state = M.loadState();
 let mode = 'domain';
 let domainTool = 'territory';
 let planTool = 'select';
+// Which edge the − and + buttons change. 'high' = last column or row; 'low' = column 0 or row 0.
+let colSide = 'high';
+let rowSide = 'high';
 let selectedId = null;
 // Id of the object that the text name box shows. The box follows the selected object.
 let nameFieldId = null;
@@ -325,6 +328,17 @@ function refreshUI() {
   document.querySelectorAll('[data-plan-tool]').forEach((b) => {
     b.classList.toggle('active', b.dataset.planTool === planTool);
   });
+  document.querySelectorAll('[data-col-side]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.colSide === colSide);
+  });
+  document.querySelectorAll('[data-row-side]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.rowSide === rowSide);
+  });
+
+  el.colsMinus.title = colSide === 'low' ? 'Remove column 0 (bottom-left edge)' : 'Remove the last column (top-right edge)';
+  el.colsPlus.title = colSide === 'low' ? 'Add a column at the bottom-left edge' : 'Add a column at the top-right edge';
+  el.rowsMinus.title = rowSide === 'low' ? 'Remove row 0 (top-left edge)' : 'Remove the last row (bottom-right edge)';
+  el.rowsPlus.title = rowSide === 'low' ? 'Add a row at the top-left edge' : 'Add a row at the bottom-right edge';
 
   el.colsVal.textContent = String(state.cols);
   el.rowsVal.textContent = String(state.rows);
@@ -400,6 +414,9 @@ function fillEnclosed() {
   toast(`Territory filled: ${keys.length} new tiles.`);
 }
 
+// Change the map size by dc columns and dr rows. The side buttons in "Map size" pick
+// the edge. Kept tiles always keep their X/Y coordinates: when the low side changes,
+// the tile indexes shift and the top tile X/Y move with them.
 function resizeDomain(dc, dr) {
   const cols = state.cols + dc;
   const rows = state.rows + dr;
@@ -407,31 +424,77 @@ function resizeDomain(dc, dr) {
     toast('The map can have 2 to 80 columns and 2 to 80 rows.');
     return;
   }
-  state.cols = cols;
-  state.rows = rows;
-  // Keep the coordinates of the existing tiles when columns are added or removed.
-  state.topX += dc;
-  state.topY -= dc;
 
-  for (const set of [state.territory, state.mountain, state.mud]) {
-    for (const k of [...set]) {
+  const shiftC = colSide === 'low' ? dc : 0;
+  const shiftR = rowSide === 'low' ? dr : 0;
+  const topX = state.topX + (colSide === 'high' ? dc : 0) - shiftR;
+  const topY = state.topY - (colSide === 'high' ? dc : 0) - shiftR;
+  const fits = (r, c) => r >= 0 && c >= 0 && r < rows && c < cols;
+
+  const remap = (set) => {
+    const out = new Set();
+    for (const k of set) {
       const { r, c } = M.parseKey(k);
-      if (!M.inGrid(state, r, c)) set.delete(k);
+      const nr = r + shiftR;
+      const nc = c + shiftC;
+      if (fits(nr, nc)) out.add(M.tileKey(nr, nc));
+    }
+    return out;
+  };
+  const territory = remap(state.territory);
+  const mountain = remap(state.mountain);
+  const mud = remap(state.mud);
+
+  const kept = [];
+  const lost = [];
+  for (const o of state.objects) {
+    const cand = { ...o, r: o.r + shiftR, c: o.c + shiftC };
+    if (M.objectTiles(cand).every((t) => fits(t.r, t.c))) kept.push(cand);
+    else lost.push(o);
+  }
+
+  const tilesLost =
+    state.territory.size + state.mountain.size + state.mud.size - (territory.size + mountain.size + mud.size);
+
+  // Ask first when tiles or objects would go away.
+  if (cols < state.cols || rows < state.rows) {
+    const count = [];
+    if (dc) count.push(`${Math.abs(dc)} column${Math.abs(dc) === 1 ? '' : 's'}`);
+    if (dr) count.push(`${Math.abs(dr)} row${Math.abs(dr) === 1 ? '' : 's'}`);
+    const sideName = dc
+      ? colSide === 'low' ? 'bottom-left' : 'top-right'
+      : rowSide === 'low' ? 'top-left' : 'bottom-right';
+    const bits = [];
+    if (lost.length) {
+      const names = lost.map((o) => o.name || M.KIND_INFO[o.kind].label);
+      bits.push(
+        `${lost.length} object${lost.length === 1 ? '' : 's'} (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', ...' : ''})`
+      );
+    }
+    if (tilesLost > 0) bits.push(`${tilesLost} tile${tilesLost === 1 ? '' : 's'} with territory, mud or mountains`);
+    if (bits.length) {
+      const ok = window.confirm(
+        `Remove ${count.join(' and ')} from the ${sideName} side of the map? This removes ${bits.join(' and ')}.`
+      );
+      if (!ok) return;
     }
   }
-  let removed = 0;
-  state.objects = state.objects.filter((o) => {
-    const ok = M.objectTiles(o).every((t) => M.inGrid(state, t.r, t.c));
-    if (!ok) removed++;
-    return ok;
-  });
+
+  state.cols = cols;
+  state.rows = rows;
+  state.topX = topX;
+  state.topY = topY;
+  state.territory = territory;
+  state.mountain = mountain;
+  state.mud = mud;
+  state.objects = kept;
   if (selectedId && !state.objects.some((o) => o.id === selectedId)) selectedId = null;
 
   M.saveLocal(state);
   fitView();
   refreshUI();
-  if (removed) {
-    toast(`${removed} object${removed === 1 ? '' : 's'} outside the new map ${removed === 1 ? 'was' : 'were'} removed.`);
+  if (lost.length) {
+    toast(`${lost.length} object${lost.length === 1 ? '' : 's'} outside the new map ${lost.length === 1 ? 'was' : 'were'} removed.`);
   }
 }
 
@@ -738,6 +801,19 @@ document.querySelectorAll('[data-plan-tool]').forEach((b) => {
     if (planTool !== 'select' && selectedId != null) selectedId = null;
     refreshUI();
     draw();
+  });
+});
+
+document.querySelectorAll('[data-col-side]').forEach((b) => {
+  b.addEventListener('click', () => {
+    colSide = b.dataset.colSide;
+    refreshUI();
+  });
+});
+document.querySelectorAll('[data-row-side]').forEach((b) => {
+  b.addEventListener('click', () => {
+    rowSide = b.dataset.rowSide;
+    refreshUI();
   });
 });
 

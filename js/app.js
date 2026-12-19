@@ -1,6 +1,9 @@
-import * as M from './model.js';
-import { drawMap, worldBBox } from './render.js';
-import * as P from './publish.js';
+// Load the other files with the same time stamp as app.js (see index.html). This
+// stops GitHub Pages from giving the browser files that are up to 10 minutes old.
+const VER = new URL(import.meta.url).search;
+const M = await import(`./model.js${VER}`);
+const { drawMap, worldBBox } = await import(`./render.js${VER}`);
+const P = await import(`./publish.js${VER}`);
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -68,6 +71,8 @@ let view = { zoom: 1, x: 0, y: 0 };
 let viewReady = false;
 let hover = { tile: null, objId: null };
 let drag = null;
+const touches = new Map(); // fingers on the map: pointerId -> { x, y }
+let pinch = null; // { d0, z0, wx, wy } while two fingers are down
 let spaceDown = false;
 let toastTimer = 0;
 
@@ -651,7 +656,90 @@ function startPan(e) {
   setCursor();
 }
 
+// ---------- Touch: one finger paints, places or selects; two fingers pinch ----------
+
+function touchPair() {
+  const pts = [...touches.values()];
+  return pts.length >= 2 ? [pts[0], pts[1]] : null;
+}
+
+// A pinch starts. Stop the one-finger action, so it does not paint, place or move.
+function startPinch() {
+  const pair = touchPair();
+  if (!pair) return;
+  const [a, b] = pair;
+  const rect = canvas.getBoundingClientRect();
+  const mx = (a.x + b.x) / 2 - rect.left;
+  const my = (a.y + b.y) / 2 - rect.top;
+  pinch = {
+    d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    z0: view.zoom,
+    wx: (mx - view.x) / view.zoom,
+    wy: (my - view.y) / view.zoom,
+  };
+  const d = drag;
+  drag = null;
+  if (d) {
+    if (d.type === 'move' && d.moved) {
+      const o = state.objects.find((it) => it.id === d.id);
+      if (o) {
+        o.r = d.start.r;
+        o.c = d.start.c;
+        refreshSelected();
+        refreshList();
+        updateStatus();
+      }
+    }
+    if (d.type === 'paint' && d.changed) {
+      M.saveLocal(state);
+      refreshUI();
+    }
+    setCursor();
+    draw();
+  }
+}
+
+// One finger down. The action waits: a tap does it, a drag pans or paints,
+// and a second finger starts a pinch.
+function startTouch(e) {
+  capture(e);
+  const t = tileFromEvent(e);
+  const ok = inside(t);
+  if (mode === 'domain') {
+    // Paint on the tap or on the drag. Nothing is painted until the finger moves,
+    // so a pinch does not paint the tile under the first finger.
+    drag = {
+      type: 'paint',
+      touch: true,
+      moved: false,
+      start: ok ? { r: t.r, c: t.c } : null,
+      last: ok ? { r: t.r, c: t.c } : null,
+      changed: false,
+    };
+    return;
+  }
+  if (planTool === 'select') {
+    const o = ok ? M.objectAtTile(state, t.r, t.c) : null;
+    if (o) {
+      select(o.id);
+      drag = { type: 'move', id: o.id, grab: { r: t.r, c: t.c }, start: { r: o.r, c: o.c }, moved: false };
+      setCursor();
+      return;
+    }
+    drag = { type: 'pan', tapMode: 'deselect', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+    return;
+  }
+  drag = { type: 'pan', tapMode: 'place', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+}
+
 canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch') {
+    e.preventDefault();
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 1) startTouch(e);
+    else if (touches.size === 2) startPinch();
+    return;
+  }
   // Do not let the browser move the keyboard focus away from the sidebar.
   // After you place an HQ, the name box keeps the focus so you can type at once.
   if (e.button === 0 || e.button === 1) e.preventDefault();
@@ -692,6 +780,24 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch') {
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) {
+      const pair = touchPair();
+      if (!pair) return;
+      const [a, b] = pair;
+      const rect = canvas.getBoundingClientRect();
+      const mx = (a.x + b.x) / 2 - rect.left;
+      const my = (a.y + b.y) / 2 - rect.top;
+      const z = Math.min(ZMAX, Math.max(ZMIN, pinch.z0 * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0)));
+      // Keep the map point that was under the fingers in the middle of the fingers.
+      view.zoom = z;
+      view.x = mx - pinch.wx * z;
+      view.y = my - pinch.wy * z;
+      draw();
+      return;
+    }
+  }
   const t = tileFromEvent(e);
   const ok = inside(t);
   const before = `${hover.tile ? M.tileKey(hover.tile.r, hover.tile.c) : ''}|${hover.objId}`;
@@ -701,14 +807,28 @@ canvas.addEventListener('pointermove', (e) => {
 
   if (drag) {
     if (drag.type === 'pan') {
+      // A one-finger pan starts only after the finger moves a little, so a tap is not a pan.
+      if (drag.tapMode && !drag.moved) {
+        if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) <= 5) return;
+        drag.moved = true;
+      }
       view.x = drag.vx + (e.clientX - drag.sx);
       view.y = drag.vy + (e.clientY - drag.sy);
       draw();
       return;
     }
     if (drag.type === 'paint') {
+      if (!drag.last) {
+        if (ok) {
+          drag.last = { r: t.r, c: t.c };
+          drag.changed = applyBrush(t.r, t.c, domainTool) || drag.changed;
+          draw();
+        }
+        return;
+      }
       if (ok && (drag.last.r !== t.r || drag.last.c !== t.c)) {
         drag.changed = paintLine(drag.last, t, domainTool) || drag.changed;
+        drag.moved = true;
         drag.last = { r: t.r, c: t.c };
         draw();
       }
@@ -744,6 +864,27 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 function endDrag(e) {
+  const touch = !!e && e.pointerType === 'touch';
+  if (touch) {
+    touches.delete(e.pointerId);
+    try {
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // Capture is optional.
+    }
+    if (pinch) {
+      // A finger lifted after a pinch. The other finger continues as a pan, not a tap.
+      pinch = null;
+      drag = null;
+      if (touches.size) {
+        const [, p] = [...touches.entries()][0];
+        drag = { type: 'pan', sx: p.x, sy: p.y, vx: view.x, vy: view.y, moved: true };
+      }
+      setCursor();
+      draw();
+      return;
+    }
+  }
   if (!drag) return;
   const d = drag;
   drag = null;
@@ -751,6 +892,20 @@ function endDrag(e) {
     if (e && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   } catch {
     // Capture is optional.
+  }
+  if (e && e.type === 'pointerup') {
+    if (d.type === 'paint' && d.touch && !d.moved && d.start) {
+      // A tap with one finger paints one tile.
+      if (applyBrush(d.start.r, d.start.c, domainTool)) d.changed = true;
+    } else if (d.type === 'pan' && d.tapMode && !d.moved) {
+      // A tap with one finger does the click action.
+      if (d.tapMode === 'place') {
+        const t = tileFromEvent(e);
+        if (inside(t)) placeAt(t);
+      } else if (d.tapMode === 'deselect' && selectedId) {
+        select(null);
+      }
+    }
   }
   if ((d.type === 'paint' && d.changed) || (d.type === 'move' && d.moved)) {
     M.saveLocal(state);
@@ -763,7 +918,7 @@ function endDrag(e) {
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('pointerleave', () => {
-  if (drag) return;
+  if (drag || pinch || touches.size) return;
   hover.tile = null;
   hover.objId = null;
   updateStatus();
